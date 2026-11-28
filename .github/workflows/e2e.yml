@@ -38,6 +38,12 @@ jobs:
         with:
           node-version: "20"
 
+      # The OpenCode shim imports @opencode-ai/plugin, so the suite needs the
+      # repo's dependencies installed.
+      - name: Install dependencies
+        if: steps.gate.outputs.run == 'true'
+        run: npm ci
+
       - name: Run the live tier
         if: steps.gate.outputs.run == 'true'
         env:
