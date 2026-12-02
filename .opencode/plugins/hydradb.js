@@ -12,6 +12,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
  */
 const engine = createEngineRunner({ env: () => ({ ...process.env, CLAUDE_PLUGIN_ROOT: ROOT }) })
 const turnLane = (sessionID) => `turn:${sessionID}`
+/** A prompt whose recall time ran out is still recorded for its turn's capture, without recall. */
+const SKIP_RECALL = { HYDRADB_AUTO_RECALL: "false" }
 
 /** Extract the injected context string from an engine hook payload. */
 function parseContext(out) {
@@ -61,6 +63,7 @@ export const HydraDB = async () => {
           const ctx = parseContext(
             await engine.run("user-prompt-submit", JSON.stringify({ session_id: "tool", prompt: query }), {
               lane: turnLane("tool"),
+              late: SKIP_RECALL,
             })
           )
           return ctx || "No relevant HydraDB context found."
@@ -99,6 +102,7 @@ export const HydraDB = async () => {
       const ctx = parseContext(
         await engine.run("user-prompt-submit", JSON.stringify({ session_id: sessionID, prompt }), {
           lane: turnLane(sessionID),
+          late: SKIP_RECALL,
         })
       )
       if (ctx) pending = ctx
