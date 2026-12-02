@@ -37,7 +37,7 @@ opencode run --auto "What did we decide? Use hydradb_recall."
 ## Prerequisites
 
 - [Bun](https://bun.sh) (OpenCode's runtime) and Node.js >= 18
-- A HydraDB account: API key + tenant ID ([hydradb.com](https://hydradb.com))
+- A HydraDB account: API key + database ([hydradb.com](https://hydradb.com))
 
 ## Install
 
@@ -53,7 +53,7 @@ Set credentials (resolved by the shared engine, same as the other plugins):
 
 ```bash
 export HYDRADB_API_KEY="your-api-key"
-export HYDRADB_DATABASE="your-tenant-id"
+export HYDRADB_DATABASE="your-database"
 ```
 
 ## Configuration
