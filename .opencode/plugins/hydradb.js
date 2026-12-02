@@ -71,7 +71,7 @@ export const HydraDB = async () => {
     event: async ({ event }) => {
       if (event?.type === "file.edited") {
         const file = event.properties?.file ?? event.properties?.path
-        engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), { lane: "files" })
+        engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }))
       } else if (event?.type === "message.part.updated") {
         // Parts arrive with the full current text; keep the latest per session.
         const part = event.properties?.part
