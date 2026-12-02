@@ -1,26 +1,17 @@
-import { spawnSync } from "node:child_process"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { tool } from "@opencode-ai/plugin"
+import { createEngineRunner } from "../../scripts/lib/engine-runner.mjs"
 
 /** Repo root resolved from this plugin file (.opencode/plugins/ -> ../../). */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
-const RUNNER = path.join(ROOT, "scripts", "run-plugin.sh")
 
 /**
- * Invoke the shared HydraDB engine and return its stdout.
- * @param {string} subcommand engine subcommand (user-prompt-submit, post-tool-use, stop, ...)
- * @param {string} [stdin] hook JSON piped to the engine
+ * The shared HydraDB engine, started without blocking OpenCode: recall is awaited (with a time
+ * limit), capture and sync run in the background. One session's recall and capture run in order.
  */
-function runEngine(subcommand, stdin) {
-  const res = spawnSync("bash", [RUNNER, subcommand], {
-    input: stdin ?? "",
-    encoding: "utf8",
-    timeout: 30000,
-    env: { ...process.env, CLAUDE_PLUGIN_ROOT: ROOT },
-  })
-  return res.stdout ?? ""
-}
+const engine = createEngineRunner({ env: () => ({ ...process.env, CLAUDE_PLUGIN_ROOT: ROOT }) })
+const turnLane = (sessionID) => `turn:${sessionID}`
 
 /** Extract the injected context string from an engine hook payload. */
 function parseContext(out) {
@@ -68,7 +59,9 @@ export const HydraDB = async () => {
         args: { query: tool.schema.string().describe("What to recall from HydraDB") },
         async execute({ query }) {
           const ctx = parseContext(
-            runEngine("user-prompt-submit", JSON.stringify({ session_id: "tool", prompt: query }))
+            await engine.run("user-prompt-submit", JSON.stringify({ session_id: "tool", prompt: query }), {
+              lane: turnLane("tool"),
+            })
           )
           return ctx || "No relevant HydraDB context found."
         },
@@ -78,7 +71,7 @@ export const HydraDB = async () => {
     event: async ({ event }) => {
       if (event?.type === "file.edited") {
         const file = event.properties?.file ?? event.properties?.path
-        runEngine("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }))
+        engine.start("post-tool-use", JSON.stringify({ tool_input: { file_path: file } }), { lane: "files" })
       } else if (event?.type === "message.part.updated") {
         // Parts arrive with the full current text; keep the latest per session.
         const part = event.properties?.part
@@ -89,10 +82,9 @@ export const HydraDB = async () => {
         const sessionID = event.properties?.sessionID ?? ""
         const assistant = assistantText.get(sessionID) ?? ""
         assistantText.delete(sessionID)
-        runEngine(
-          "stop",
-          JSON.stringify({ session_id: sessionID, last_assistant_message: assistant })
-        )
+        engine.start("stop", JSON.stringify({ session_id: sessionID, last_assistant_message: assistant }), {
+          lane: turnLane(sessionID),
+        })
       }
     },
 
@@ -104,7 +96,11 @@ export const HydraDB = async () => {
         .join(" ")
         .trim()
       if (!prompt) return
-      const ctx = parseContext(runEngine("user-prompt-submit", JSON.stringify({ session_id: sessionID, prompt })))
+      const ctx = parseContext(
+        await engine.run("user-prompt-submit", JSON.stringify({ session_id: sessionID, prompt }), {
+          lane: turnLane(sessionID),
+        })
+      )
       if (ctx) pending = ctx
     },
 
