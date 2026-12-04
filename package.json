@@ -25,7 +25,6 @@
     ".opencode",
     "scripts",
     "tests/openapi-query.test.mjs",
-    "hydradb-api-info",
     "opencode.json.example",
     "config.example.json",
     ".hydradb-plugin.json.example",
