@@ -67,6 +67,11 @@ If you only want pull-style recall (agent-invoked tools), skip the plugin and ad
 the MCP server instead: `opencode mcp add hydradb --url https://mcp.hydradb.com`.
 The plugin and MCP can be used together.
 
+## HydraDB API
+
+The plugin calls the HydraDB v2 API. For the API reference, see
+[docs.hydradb.com/api-reference/v2](https://docs.hydradb.com/api-reference/v2).
+
 ## License
 
 Apache-2.0 - Copyright (c) 2026 HydraDB
