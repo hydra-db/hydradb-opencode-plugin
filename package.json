@@ -1,6 +1,6 @@
 {
   "name": "hydradb-opencode-plugin",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Persistent, cross-session memory for OpenCode, powered by HydraDB: prompt-time recall, workspace sync, and conversation capture.",
   "author": "HydraDB <support@hydradb.com>",
   "license": "Apache-2.0",
@@ -25,6 +25,7 @@
     ".opencode",
     "scripts",
     "tests/openapi-query.test.mjs",
+    "tests/engine.test.mjs",
     "opencode.json.example",
     "config.example.json",
     ".hydradb-plugin.json.example",
@@ -38,7 +39,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test e2e/simulated.test.mjs",
+    "check": "node scripts/check-runner.mjs && node --test tests/openapi-query.test.mjs && node --test e2e/simulated.test.mjs && node --test tests/engine.test.mjs",
     "test:e2e": "node --test e2e/live.test.mjs",
     "e2e:record": "node e2e/record.mjs",
     "build:vendor": "node scripts/build-vendor.mjs",
