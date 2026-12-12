@@ -949,6 +949,26 @@ test("with no API key, session start, query and doctor print the hosted-first se
   assertNoKeyChoice(JSON.parse(doctorJson.stdout).nextSteps);
 });
 
+test("with no API key, the prompt hook OpenCode runs returns the setup choice", async () => {
+  const cwd = tempDir("nokey-prompt-ws");
+  const env = { CLAUDE_PLUGIN_DATA: tempDir("nokey-prompt-data") };
+  for (const extra of [{}, { HYDRADB_AUTO_RECALL: "false" }]) {
+    const result = await runHook("user-prompt-submit", {
+      cwd,
+      env: { ...env, ...extra },
+      stdin: JSON.stringify({ session_id: "tool", prompt: "deploy steps" })
+    });
+    assert.equal(result.code, 0);
+    assertNoKeyChoice(JSON.parse(result.stdout).hookSpecificOutput.additionalContext);
+  }
+  const keyOnly = await runHook("user-prompt-submit", {
+    cwd,
+    env: { ...env, HYDRADB_API_KEY: "test-key" },
+    stdin: JSON.stringify({ session_id: "tool", prompt: "deploy steps" })
+  });
+  assert.equal(keyOnly.stdout, "", "a key without a database injects nothing, as before");
+});
+
 test("with an API key but no database, the short not-configured message stays", async () => {
   const cwd = tempDir("keyonly-ws");
   const env = { HYDRADB_API_KEY: "test-key", CLAUDE_PLUGIN_DATA: tempDir("keyonly-data") };

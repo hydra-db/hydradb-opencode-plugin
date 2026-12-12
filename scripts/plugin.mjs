@@ -594,6 +594,11 @@ async function handleUserPromptSubmit() {
       skipped: true,
       reason: client ? "auto-recall-disabled" : "not-configured"
     });
+    // OpenCode never runs session-start, so the prompt hook (chat and the hydradb_recall tool)
+    // is where an agent with no API key learns how to set one up.
+    if (!configResult.config.apiKey) {
+      emitHookContext("UserPromptSubmit", `<hydradb-status>\n${noApiKeyMessage()}\n</hydradb-status>`);
+    }
     return;
   }
 
