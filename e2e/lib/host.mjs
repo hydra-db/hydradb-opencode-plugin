@@ -28,7 +28,7 @@ export const HOST = Object.freeze({
   // The script the check command runs first, which must stay offline.
   check: "scripts/check-runner.mjs",
   // A JS shim the host loads instead of a hooks file, or null.
-  adapter: {"kind":"opencode","file":".opencode/plugins/hydradb.js","config":false,"registrations":{"tool:hydradb_recall":"user-prompt-submit","event:file.edited":"post-tool-use","event:message.part.updated":null,"event:session.idle":"stop","chat.message":"user-prompt-submit","experimental.chat.system.transform":null},"turn":["chat.message","experimental.chat.system.transform","event:file.edited","event:message.part.updated","event:session.idle"],"edit":"event:file.edited","recall":[["chat.message","experimental.chat.system.transform"],["tool:hydradb_recall"]]},
+  adapter: {"kind":"opencode","file":".opencode/plugins/hydradb.js","config":false,"registrations":{"config":null,"shell.env":null,"tool:hydradb_recall":"user-prompt-submit","event:file.edited":"post-tool-use","event:message.part.updated":null,"event:session.idle":"stop","chat.message":"user-prompt-submit","experimental.chat.system.transform":null},"turn":["chat.message","experimental.chat.system.transform","event:file.edited","event:message.part.updated","event:session.idle"],"edit":"event:file.edited","recall":[["chat.message","experimental.chat.system.transform"],["tool:hydradb_recall"]]},
   // Live scenarios this host's own behaviour cannot pass, each with its finding id.
   known: {}
 });

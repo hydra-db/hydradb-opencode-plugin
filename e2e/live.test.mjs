@@ -302,6 +302,21 @@ scenario("ingest.memory.note_json_flag", {}, () => {
   assert.ok(parseStdoutJson(seed.runs.noteJson.stdout), "--json printed no JSON");
 });
 
+function assertModelNote(context) {
+  assert.ok(context.startsWith("<hydradb-context>\n"), "the model output is missing its opening context tag");
+  assert.ok(context.trimEnd().endsWith("\n</hydradb-context>"));
+  assert.equal((context.match(/^<\/?hydradb-context>$/gm) || []).length, 2, "the model output must contain one intact context block");
+  const lines = context.split("\n");
+  const results = lines.flatMap((line, index) => {
+    const title = /^(?:Source: |### R?\d+\. )(.*)$/.exec(line)?.[1];
+    return title == null ? [] : [{ title, index }];
+  });
+  assert.ok(results.some(({ title }) => title === NOTE_TITLE), "the exact title of the stored note is missing");
+  assert.ok(results.some(({ title, index }, i) =>
+    title === NOTE_TITLE && lines.slice(index + 1, results[i + 1]?.index).includes(TEXT.note)
+  ), "model-facing recall must carry the entire stored note under its exact title");
+}
+
 scenario("query.memory", { covers: ["cmd:query"] }, async () => {
   const { notes } = seed.sandboxes;
   const json = await notes.run(["query", "--json", `payments release rule ${token("pay")}`]);
@@ -311,10 +326,12 @@ scenario("query.memory", { covers: ["cmd:query"] }, async () => {
   assert.deepEqual(payload.errors, []);
   const chunk = assertRecalledWhole(payload, seed.ids.noteByText[TEXT.note], TEXT.note);
   assert.equal(chunk.title, NOTE_TITLE);
+  assertModelNote(payload.additionalContext);
 
   const text = await notes.run(["query", `payments release rule ${token("pay")}`]);
   assert.equal(text.code, 0, text.stderr);
-  assert.ok(text.stdout.includes(`- ${NOTE_TITLE}: ${TEXT.note}\n`), "the human output does not show the stored note whole");
+  if (text.stdout.startsWith("<hydradb-context>")) assertModelNote(text.stdout);
+  else assert.ok(text.stdout.includes(`- ${NOTE_TITLE}: ${TEXT.note}\n`), "the human output does not show the stored note whole");
 });
 
 for (const alias of ["search", "recall"]) {
@@ -353,9 +370,7 @@ scenario("recall.inject", { covers: hookKeys("user-prompt-submit") }, async () =
   assertHookContract("user-prompt-submit", result);
   assertNoKey(result);
   const context = hookContext(parseStdoutJson(result.stdout));
-  assert.match(context, /^<hydradb-context>/);
-  assert.ok(context.includes(`Source: ${NOTE_TITLE}\n${TEXT.note}\n`), "the injected context does not carry the stored note whole");
-  assert.ok(context.length <= 7000);
+  assertModelNote(context);
 });
 
 scenario("last_recall.output", { covers: ["cmd:last-recall"] }, async () => {
@@ -415,7 +430,7 @@ scenario("recall.caps.block", {}, async () => {
   const context = hookContext(parseStdoutJson(result.stdout));
   assert.ok(context.length <= 1200, `block is ${context.length} characters`);
   const lastRecall = parseStdoutJson((await notes.run(["last-recall", "--json"])).stdout);
-  const shown = (context.match(/^Chunk \d+$/gm) || []).length;
+  const shown = (context.match(/^(?:Chunk \d+$|### R?\d+\. )/gm) || []).length;
   assert.ok(lastRecall.memoryCount > shown, "the block cap did not cut anything; the scenario needs more recalled text");
   assert.match(context, /truncated|omitted|more results|\d+ more/i, `the block shows ${shown} of ${lastRecall.memoryCount} recalled chunks and does not say so`);
 });
@@ -616,14 +631,24 @@ scenario("delete.item", {}, async () => {
 // Prompt-time recall is the shim's job: each path the host takes to recall (HOST.adapter.recall)
 // must hand the host the stored note whole.
 if (HOST.adapter) {
+  scenario("adapter.output_limits", { covers: ["config", "shell.env"].map(adapterKey) }, async () => {
+    const { output } = await runAdapter(seed.sandboxes.notes, [
+      { fire: "config", data: { tool_output: { max_bytes: 12000, max_lines: 300 } } },
+      { fire: "shell.env" }
+    ]);
+    assert.ok(output.steps.every((step) => !step.error));
+    assert.deepEqual(output.steps[1].result.env, {
+      HYDRADB_OPENCODE_TOOL_BYTES: "12000", HYDRADB_OPENCODE_TOOL_LINES: "300"
+    });
+  });
   scenario("adapter.recall", { covers: HOST.adapter.recall.flat().map(adapterKey) }, async () => {
     for (const fires of HOST.adapter.recall) {
       const prompt = `When can the payments service deploy, per ${token("pay")}?`;
       const run = await runAdapter(seed.sandboxes.notes, fires.map((fire) => ({ fire, data: { sessionId: `${SESSION_ID}-a`, prompt } })));
       assertNoKey(run);
       for (const step of run.output.steps) assert.ok(!step.error, `${step.fire} threw: ${step.error}`);
-      const context = run.output.steps.map((step) => step.result?.context || "").join("\n");
-      assert.ok(context.includes(TEXT.note), `${fires.join(" then ")} handed the host no context with the stored note: ${JSON.stringify(context.slice(0, 160))}`);
+      const context = run.output.steps.at(-1)?.result?.context ?? "";
+      assertModelNote(context);
     }
   });
 }

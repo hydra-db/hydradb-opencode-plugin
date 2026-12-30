@@ -65,6 +65,8 @@ const KINDS = {
     const hooks = await plugin.HydraDB({ directory: process.cwd(), worktree: process.cwd() });
     const events = [...fs.readFileSync(source, "utf8").matchAll(/event\?\.type === "([a-z.]+)"/g)].map((match) => `event:${match[1]}`);
     const event = (type, properties) => hooks.event({ event: { type, properties } });
+    const chatMessage = (data) =>
+      hooks["chat.message"]({ sessionID: data.sessionId }, { message: { sessionID: data.sessionId }, parts: [{ type: "text", text: data.prompt }] });
     return {
       registered: [
         ...Object.keys(hooks.tool || {}).map((name) => `tool:${name}`),
@@ -72,11 +74,21 @@ const KINDS = {
         ...Object.keys(hooks).filter((name) => name !== "tool" && name !== "event")
       ],
       fire: {
-        "chat.message": async (data) =>
-          hooks["chat.message"]({ sessionID: data.sessionId }, { message: { sessionID: data.sessionId }, parts: [{ type: "text", text: data.prompt }] }),
-        "experimental.chat.system.transform": async () => {
+        config: async (data) => {
+          const input = { ...data };
+          await hooks.config?.(input);
+          return input;
+        },
+        "shell.env": async () => {
+          const output = { env: {} };
+          await hooks["shell.env"]?.({}, output);
+          return output;
+        },
+        "chat.message": chatMessage,
+        "chat.message.overlap": (data) => Promise.all(data.prompts.map((prompt) => chatMessage({ ...data, prompt }))),
+        "experimental.chat.system.transform": async (data) => {
           const output = { system: [] };
-          await hooks["experimental.chat.system.transform"]({}, output);
+          await hooks["experimental.chat.system.transform"]({ sessionID: data.sessionId }, output);
           return { context: output.system.join("\n") };
         },
         "event:file.edited": async (data) => event("file.edited", { file: data.filePath }),
