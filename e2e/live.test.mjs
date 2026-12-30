@@ -303,16 +303,18 @@ scenario("ingest.memory.note_json_flag", {}, () => {
 });
 
 function assertModelNote(context) {
-  assert.match(context, /^<hydradb-context>\n/);
+  assert.ok(context.startsWith("<hydradb-context>\n"), "the model output is missing its opening context tag");
   assert.ok(context.trimEnd().endsWith("\n</hydradb-context>"));
+  assert.equal((context.match(/^<\/?hydradb-context>$/gm) || []).length, 2, "the model output must contain one intact context block");
   const lines = context.split("\n");
-  const heading = lines.findIndex((line) =>
-    line === `Source: ${NOTE_TITLE}` || /^### R?\d+\. (.*)$/.exec(line)?.[1] === NOTE_TITLE
-  );
-  assert.notEqual(heading, -1, "the exact title of the stored note is missing");
-  const next = lines.findIndex((line, index) => index > heading && /^(?:Source: |### R?\d+\. )/.test(line));
-  const body = lines.slice(heading + 1, next < 0 ? undefined : next).find((line) => line.startsWith(`Release rule ${token("pay")}:`));
-  assert.equal(body, TEXT.note, "model-facing recall must carry the entire stored note");
+  const results = lines.flatMap((line, index) => {
+    const title = /^(?:Source: |### R?\d+\. )(.*)$/.exec(line)?.[1];
+    return title == null ? [] : [{ title, index }];
+  });
+  assert.ok(results.some(({ title }) => title === NOTE_TITLE), "the exact title of the stored note is missing");
+  assert.ok(results.some(({ title, index }, i) =>
+    title === NOTE_TITLE && lines.slice(index + 1, results[i + 1]?.index).includes(TEXT.note)
+  ), "model-facing recall must carry the entire stored note under its exact title");
 }
 
 scenario("query.memory", { covers: ["cmd:query"] }, async () => {
@@ -645,7 +647,7 @@ if (HOST.adapter) {
       const run = await runAdapter(seed.sandboxes.notes, fires.map((fire) => ({ fire, data: { sessionId: `${SESSION_ID}-a`, prompt } })));
       assertNoKey(run);
       for (const step of run.output.steps) assert.ok(!step.error, `${step.fire} threw: ${step.error}`);
-      const context = run.output.steps.map((step) => step.result?.context || "").join("\n");
+      const context = run.output.steps.at(-1)?.result?.context ?? "";
       assertModelNote(context);
     }
   });
