@@ -339,13 +339,20 @@ export function createHydraWrapper({
         ...(args.graphContext != null ? { graphContext: args.graphContext } : {})
       };
       const envelope = await call("/query", timeoutMs, () => client.query(request, requestOptions(timeoutMs)));
-      const data = requireResult(
-        "/query",
-        unwrapAndNormalize(envelope),
-        (data) => Array.isArray(data.chunks) || data.chunks === null
-      );
-      const warnings = snakeCaseKeys(envelope?.meta?.warnings);
-      return warnings != null ? { ...data, warnings: data.warnings ?? warnings } : data;
+      const data = unwrapAndNormalize(envelope);
+      if (isEnvelopeSuccessFalse(envelope) || data?.success === false) {
+        throw new HydraWrapperError("/query failed: HydraDB reported an unsuccessful search");
+      }
+      if (!data || !(Array.isArray(data.chunks) || data.chunks === null ||
+        (data.chunks === undefined && typeof data.llm_prompt === "string"))) {
+        throw new HydraWrapperError("/query returned a response that is not a HydraDB result");
+      }
+      const metaWarnings = snakeCaseKeys(envelope?.meta?.warnings);
+      if (metaWarnings == null) return data;
+      if (data.warnings == null) return { ...data, warnings: metaWarnings };
+      const warnings = [...new Map([data.warnings, metaWarnings].flat()
+        .map((warning) => [JSON.stringify(warning), warning])).values()];
+      return { ...data, warnings };
     },
 
     async ingest(args = {}, opts = {}) {

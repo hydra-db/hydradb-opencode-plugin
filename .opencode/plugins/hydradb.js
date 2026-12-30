@@ -2,6 +2,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { tool } from "@opencode-ai/plugin"
 import { createEngineRunner } from "../../scripts/lib/engine-runner.mjs"
+import { toolOutputLimit } from "../../scripts/lib/host.mjs"
 
 /** Repo root resolved from this plugin file (.opencode/plugins/ -> ../../). */
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
@@ -35,13 +36,8 @@ function parseContext(out) {
  * engine used by the Claude Code / Codex / Cursor plugins.
  */
 export const HydraDB = async () => {
-  /**
-   * Recalled context awaiting injection. Keyed single value, not a per-session
-   * map: system.transform's sessionID is optional and often undefined, so it
-   * cannot reliably match the chat.message key. A turn recalls then immediately
-   * injects, so last-write-wins is correct for the active turn.
-   */
-  let pending = ""
+  const pending = new Map()
+  let outputLimit = toolOutputLimit()
 
   /**
    * Latest assistant text per session, assembled from streamed text parts and
@@ -51,8 +47,18 @@ export const HydraDB = async () => {
   const assistantText = new Map()
 
   return {
-    // Agent-invocable recall tool. More reliable than experimental context
-    // injection, which does not reach the model in headless `opencode run`.
+    config: async (input) => {
+      outputLimit = toolOutputLimit({ bytes: input.tool_output?.max_bytes, lines: input.tool_output?.max_lines })
+      const skillPath = path.join(ROOT, ".opencode", "skills", "hydradb-query")
+      const paths = input.skills?.paths ?? []
+      if (!paths.includes(skillPath)) input.skills = { ...input.skills, paths: [...paths, skillPath] }
+    },
+
+    "shell.env": async (_input, output) => {
+      output.env.HYDRADB_OPENCODE_TOOL_BYTES = String(outputLimit.bytes)
+      output.env.HYDRADB_OPENCODE_TOOL_LINES = String(outputLimit.lines)
+    },
+
     tool: {
       hydradb_recall: tool({
         description:
@@ -61,7 +67,12 @@ export const HydraDB = async () => {
         args: { query: tool.schema.string().describe("What to recall from HydraDB") },
         async execute({ query }) {
           const ctx = parseContext(
-            await engine.run("user-prompt-submit", JSON.stringify({ session_id: "tool", prompt: query }), {
+            await engine.run("user-prompt-submit", JSON.stringify({
+              session_id: "tool",
+              prompt: query,
+              opencode_recall_tool: true,
+              opencode_tool_output: outputLimit,
+            }), {
               lane: turnLane("tool"),
               late: SKIP_RECALL,
             })
@@ -83,6 +94,7 @@ export const HydraDB = async () => {
         }
       } else if (event?.type === "session.idle") {
         const sessionID = event.properties?.sessionID ?? ""
+        pending.delete(sessionID)
         const assistant = assistantText.get(sessionID) ?? ""
         assistantText.delete(sessionID)
         engine.start("stop", JSON.stringify({ session_id: sessionID, last_assistant_message: assistant }), {
@@ -93,6 +105,7 @@ export const HydraDB = async () => {
 
     "chat.message": async (input, output) => {
       const sessionID = input?.sessionID ?? output?.message?.sessionID ?? ""
+      pending.delete(sessionID)
       assistantText.set(sessionID, "")
       const prompt = (output?.parts ?? [])
         .map((p) => p?.text ?? "")
@@ -105,14 +118,14 @@ export const HydraDB = async () => {
           late: SKIP_RECALL,
         })
       )
-      if (ctx) pending = ctx
+      if (sessionID && ctx) pending.set(sessionID, ctx)
     },
 
-    "experimental.chat.system.transform": async (_input, output) => {
-      if (pending) {
-        output.system.push(pending)
-        pending = ""
-      }
+    "experimental.chat.system.transform": async (input, output) => {
+      const sessionID = input?.sessionID
+      const context = pending.get(sessionID)
+      if (!context) return
+      output.system.push(context)
     },
   }
 }

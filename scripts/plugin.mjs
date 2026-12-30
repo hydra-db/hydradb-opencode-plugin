@@ -7,13 +7,14 @@ import path from "node:path";
 import process from "node:process";
 
 import { formatStatus, loadConfig, noApiKeyMessage, PROJECT_CONFIG_FILES } from "./lib/config.mjs";
-import { HOST } from "./lib/host.mjs";
-import { buildHydraContextBlock } from "./lib/context-format.mjs";
+import { HOST, toolOutputLimit } from "./lib/host.mjs";
+import { buildHydraContextBlock, fitsOutput, usesServerPrompt } from "./lib/context-format.mjs";
 import {
   combineRecallErrors,
   DEFAULT_MEMORY_CAPTURE_INSTRUCTIONS,
   HydraClient
 } from "./lib/hydra-client.mjs";
+import { recallBlock } from "./lib/recall-output.mjs";
 import { redactSecrets, wasRedacted } from "./lib/sanitize.mjs";
 import {
   addPendingSyncPaths,
@@ -622,12 +623,15 @@ async function handleUserPromptSubmit() {
 
   const recall = await performRecall(client, configResult.config, prompt);
 
-  const additionalContext = buildHydraContextBlock({
+  const additionalContext = await recallBlock({
     query: prompt,
     memory: recall.memory,
     knowledge: recall.knowledge,
     errors: recall.errors,
     maxContextChars: configResult.config.maxContextChars
+  }, {
+    dataDir: path.join(configResult.projectRoot, ".hydradb-plugin-data"),
+    hostLimit: input.opencode_recall_tool ? toolOutputLimit(input.opencode_tool_output ?? undefined) : undefined
   });
 
   state.lastRecall = {
@@ -823,7 +827,7 @@ function formatStatusText(summary) {
     `ingestionMode: ${summary.resolvedConfig.ingestionMode}`,
     `recallMode: ${summary.resolvedConfig.recallMode}`,
     `graphContext: ${summary.resolvedConfig.graphContext}`,
-    `maxContextChars: ${summary.resolvedConfig.maxContextChars}`,
+    `maxContextChars: ${summary.resolvedConfig.maxContextChars ?? "not set"}`,
     `requestTimeoutMs: ${summary.resolvedConfig.requestTimeoutMs}`,
     `writeTimeoutMs: ${summary.resolvedConfig.writeTimeoutMs}`,
     `maxMemoryCharsPerChunk: ${summary.resolvedConfig.maxMemoryCharsPerChunk}`,
@@ -1029,15 +1033,30 @@ function renderRecallText(result) {
   return lines.join("\n");
 }
 
+function structuredRecall({ llmPrompt, promptChunks, ...result }) {
+  return result;
+}
+
+function queryOutputLimit() {
+  const options = toolOutputLimit({
+    bytes: Number(process.env.HYDRADB_OPENCODE_TOOL_BYTES),
+    lines: Number(process.env.HYDRADB_OPENCODE_TOOL_LINES)
+  });
+  return { bytes: Math.max(0, options.bytes - 1), lines: Math.max(0, options.lines - 1) };
+}
+
 async function handleRecall(args, commandName = "recall") {
   const jsonMode = args.includes("--json");
   const rawQuery = args.filter((arg) => arg !== "--json").join(" ").trim();
-  const query = redactSecrets(rawQuery).trim();
-  if (!query) {
+  if (!rawQuery) {
     throw new Error(`${commandName} requires a query`);
   }
 
   const runtime = await getRuntime();
+  const query = redactSecrets(rawQuery).trim();
+  if (!query) {
+    throw new Error(`${commandName} requires a query`);
+  }
   if (!runtime.client) {
     throw notConfiguredError(runtime);
   }
@@ -1048,11 +1067,26 @@ async function handleRecall(args, commandName = "recall") {
   };
 
   if (jsonMode) {
-    emitJson(payload);
+    const additionalContext = buildHydraContextBlock(payload);
+    emitJson({
+      ...(additionalContext ? { additionalContext } : {}),
+      ...payload,
+      memory: structuredRecall(payload.memory),
+      knowledge: structuredRecall(payload.knowledge)
+    });
     return;
   }
 
-  process.stdout.write(`${renderRecallText(payload)}\n`);
+  const hostLimit = queryOutputLimit();
+  const legacy = renderRecallText(payload);
+  const modelBlock = [payload.memory, payload.knowledge].some((result) =>
+    usesServerPrompt(result) || (result.warnings != null && (!Array.isArray(result.warnings) || result.warnings.length)) ||
+    result.tabularData != null || result.temporalFacts != null
+  );
+  const text = modelBlock || !fitsOutput(legacy, hostLimit)
+    ? await recallBlock(payload, { hostLimit, dataDir: path.join(runtime.configResult.projectRoot, ".hydradb-plugin-data") })
+    : legacy;
+  if (text) process.stdout.write(`${text}\n`);
 }
 
 async function handleSyncWorkspace(args) {

@@ -72,11 +72,21 @@ const KINDS = {
         ...Object.keys(hooks).filter((name) => name !== "tool" && name !== "event")
       ],
       fire: {
+        config: async (data) => {
+          const input = { ...data };
+          await hooks.config?.(input);
+          return input;
+        },
+        "shell.env": async () => {
+          const output = { env: {} };
+          await hooks["shell.env"]?.({}, output);
+          return output;
+        },
         "chat.message": async (data) =>
           hooks["chat.message"]({ sessionID: data.sessionId }, { message: { sessionID: data.sessionId }, parts: [{ type: "text", text: data.prompt }] }),
-        "experimental.chat.system.transform": async () => {
+        "experimental.chat.system.transform": async (data) => {
           const output = { system: [] };
-          await hooks["experimental.chat.system.transform"]({}, output);
+          await hooks["experimental.chat.system.transform"]({ sessionID: data.sessionId }, output);
           return { context: output.system.join("\n") };
         },
         "event:file.edited": async (data) => event("file.edited", { file: data.filePath }),

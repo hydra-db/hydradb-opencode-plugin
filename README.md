@@ -20,12 +20,11 @@ engine (`scripts/plugin.mjs`).
 | **`hydradb_recall` tool** (agent-invocable) | recall memory/knowledge for a query, returned to the agent |
 | `event` -> `file.edited` | incremental workspace sync (`post-tool-use`) |
 | `event` -> `session.idle` | capture the completed turn (`stop`) |
-| `chat.message` + `experimental.chat.system.transform` | best-effort context injection (interactive TUI) |
+| `chat.message` + `experimental.chat.system.transform` | automatic recall in the system prompt |
+| `hydradb-query` skill | run a focused HydraDB query in OpenCode's shell tool |
 
-Recall is delivered through the **`hydradb_recall` tool** the agent calls, which
-is verified end to end in headless `opencode run`. The experimental
-`system.transform` injection does NOT reach the model in headless mode, so the
-tool is the reliable path.
+The **`hydradb_recall` tool** works independently of system prompt injection.
+The system hook only injects when OpenCode supplies the matching session ID.
 
 Tool calls need approval: run with `--auto` (auto-approve) or approve
 `hydradb_recall` interactively, e.g.:
@@ -60,6 +59,27 @@ export HYDRADB_DATABASE="your-database"
 
 Config keys, env overrides, and capture/search/ingest modes are identical to the
 other HydraDB plugins - see `config.example.json`.
+
+## Recall output
+
+The system prompt, the recall tool, and the query skill use HydraDB's own
+rendering, with credentials redacted inside `<hydradb-context>`. There is no
+default plugin length limit for that system context. Set `maxContextChars` (or
+`HYDRADB_MAX_CONTEXT_CHARS`) to explicitly limit the system prompt and recall
+tool contexts.
+
+The recall tool and the skill's plain `query` command respect OpenCode's tool
+output limits (50 KiB and 2,000 lines by default). If a response does not fit,
+they show complete results where possible and say what was omitted. Use `read`
+with an offset and limit on the named file in `.hydradb-plugin-data/recall/`.
+The plugin uses private files and prunes old ones after seven days when saving
+another overflow response.
+
+Run `node scripts/plugin.mjs query --json "your question"` in a terminal for
+structured output. For model-facing text, read `additionalContext` rather than
+the compatibility `memory.chunks` and `knowledge.chunks` previews. In an
+OpenCode skill, use plain `query` so the shell can return a bounded block rather
+than truncate the JSON document.
 
 ## MCP alternative
 

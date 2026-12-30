@@ -65,6 +65,7 @@ function okResponse(family, request, overrides) {
     if (overrides.queryChunks?.[kind]) {
       response.body.data.chunks = overrides.queryChunks[kind];
       response.body.data.sources = [];
+      delete response.body.data.llm_prompt;
     }
     return response;
   }
@@ -92,6 +93,7 @@ function emptyListResponse(family, request) {
   if (family === "query") {
     data.chunks = [];
     data.sources = [];
+    data.llm_prompt = "No results found for this query.";
   } else {
     data.results = [];
     data.success_count = 0;
