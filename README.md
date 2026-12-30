@@ -73,13 +73,19 @@ output limits (50 KiB and 2,000 lines by default). If a response does not fit,
 they show complete results where possible and say what was omitted. Use `read`
 with an offset and limit on the named file in `.hydradb-plugin-data/recall/`.
 The plugin uses private files and prunes old ones after seven days when saving
-another overflow response.
+another overflow response. Very small limits may only fit an omission notice;
+use terminal `query --json` for the full block in that case.
 
 Run `node scripts/plugin.mjs query --json "your question"` in a terminal for
 structured output. For model-facing text, read `additionalContext` rather than
 the compatibility `memory.chunks` and `knowledge.chunks` previews. In an
 OpenCode skill, use plain `query` so the shell can return a bounded block rather
 than truncate the JSON document.
+
+The plugin registers the bundled `hydradb-query` skill automatically unless the
+project already has a skill at `.opencode/skills/hydradb-query/SKILL.md` (or the
+singular `skill` directory). For duplicates discovered through other skill
+paths, use distinct names; OpenCode resolves those collisions.
 
 ## MCP alternative
 

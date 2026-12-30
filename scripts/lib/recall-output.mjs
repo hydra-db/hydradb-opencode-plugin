@@ -43,7 +43,7 @@ function forRead(text) {
 
 export async function recallBlock(recall, { hostLimit, dataDir }) {
   const inline = buildHydraContextBlock({ ...recall, hostLimit });
-  const hasServerPrompt = usesServerPrompt(recall.memory) || usesServerPrompt(recall.knowledge);
+  const hasServerPrompt = usesServerPrompt(recall.memory, recall.query) || usesServerPrompt(recall.knowledge, recall.query);
   if (!hasServerPrompt && (!hostLimit || inline === buildHydraContextBlock(recall))) return inline;
 
   const whole = buildHydraContextBlock({ ...recall, maxContextChars: null, full: true });

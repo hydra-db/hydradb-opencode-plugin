@@ -249,3 +249,26 @@ test("an oversized best result does not displace smaller complete results", () =
   assert.doesNotMatch(text, /Never cut the starting result/);
   assert.match(text, /1 of 3 results.*omitted/);
 });
+
+test("overflow never treats source-like prose as the end of the last retrieved result", () => {
+  const starts = "A result has a heading quoted from another system.";
+  const quotedSources = "## Sources\n\nThe documents the results above came from, each listed once.\n\n" +
+    "The rest of the original result is still here. ".repeat(100) + "END OF ORIGINAL RESULT";
+  const complete = `${starts}\n\n${quotedSources}`;
+  const content = renderedNotes([complete]);
+  for (const data of [
+    content,
+    {
+      ...content,
+      chunks: [{ ...content.chunks[0], chunk_content: starts }],
+      llm_prompt: content.llm_prompt.replace(quotedSources, `**Enriched content:**\nAn ambiguous next heading follows.\n\n${quotedSources}`)
+    }
+  ]) {
+    const memory = normalizeRetrievalResponse(data);
+    const full = buildHydraContextBlock({ query: "test", memory });
+    assert.ok(full.includes(starts) && full.includes("END OF ORIGINAL RESULT"));
+    const text = buildHydraContextBlock({ query: "test", memory, hostLimit: { bytes: 1200 }, restPath: "/project/recall.txt" });
+    assert.doesNotMatch(text, /A result has a heading|END OF ORIGINAL RESULT/);
+    assert.match(text, /1 of 1 results omitted; use Read with offset\/limit on \/project\/recall.txt/);
+  }
+});

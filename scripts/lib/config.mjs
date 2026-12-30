@@ -366,6 +366,7 @@ export async function loadConfig(cwd, dataDir) {
     }
   }
 
+  const maxContextChars = process.env.HYDRADB_MAX_CONTEXT_CHARS?.trim();
   const envOverrides = {
     apiBaseUrl: resolveAliasedEnv(ENV_ALIASES.apiBaseUrl),
     apiKey: resolveAliasedEnv(ENV_ALIASES.apiKey),
@@ -383,9 +384,7 @@ export async function loadConfig(cwd, dataDir) {
     autoIngest: parseEnvBoolean("HYDRADB_AUTO_INGEST", errors),
     graphContext: parseEnvBoolean("HYDRADB_GRAPH_CONTEXT", errors),
     debug: parseEnvBoolean("HYDRADB_DEBUG", errors),
-    maxContextChars: process.env.HYDRADB_MAX_CONTEXT_CHARS === undefined
-      ? undefined
-      : Number(process.env.HYDRADB_MAX_CONTEXT_CHARS),
+    maxContextChars: maxContextChars ? Number(maxContextChars) : undefined,
     maxMemoryResults: parseEnvNumber("HYDRADB_MAX_MEMORY_RESULTS"),
     maxKnowledgeResults: parseEnvNumber("HYDRADB_MAX_KNOWLEDGE_RESULTS"),
     requestTimeoutMs: parseEnvNumber("HYDRADB_REQUEST_TIMEOUT_MS"),

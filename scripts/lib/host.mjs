@@ -17,7 +17,7 @@ export const HOST = Object.freeze({
 
 export function toolOutputLimit(overrides = {}) {
   return {
-    bytes: Number.isSafeInteger(overrides.bytes) && overrides.bytes >= 0 ? overrides.bytes : HOST.toolOutput.bytes,
-    lines: Number.isSafeInteger(overrides.lines) && overrides.lines >= 0 ? overrides.lines : HOST.toolOutput.lines
+    bytes: Number.isSafeInteger(overrides.bytes) && overrides.bytes > 0 ? overrides.bytes : HOST.toolOutput.bytes,
+    lines: Number.isSafeInteger(overrides.lines) && overrides.lines > 0 ? overrides.lines : HOST.toolOutput.lines
   };
 }

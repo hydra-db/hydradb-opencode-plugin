@@ -1,6 +1,8 @@
+import fs from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { tool } from "@opencode-ai/plugin"
+import { fitsOutput } from "../../scripts/lib/context-format.mjs"
 import { createEngineRunner } from "../../scripts/lib/engine-runner.mjs"
 import { toolOutputLimit } from "../../scripts/lib/host.mjs"
 
@@ -30,12 +32,25 @@ function parseContext(out) {
   return ""
 }
 
+async function hasLocalQuerySkill(directory, worktree) {
+  const boundary = worktree && path.resolve(worktree)
+  for (let dir = directory && path.resolve(directory); dir;) {
+    const files = ["skill", "skills"].map((folder) => path.join(dir, ".opencode", folder, "hydradb-query", "SKILL.md"))
+    const present = await Promise.all(files.map((file) => fs.stat(file).then((info) => info.isFile(), () => false)))
+    if (present.some(Boolean)) return true
+    const parent = path.dirname(dir)
+    if (!boundary || dir === boundary || dir === parent || !dir.startsWith(`${boundary}${boundary.endsWith(path.sep) ? "" : path.sep}`)) break
+    dir = parent
+  }
+  return false
+}
+
 /**
  * HydraDB memory for OpenCode: prompt-time recall injected into the system
  * prompt, plus automatic workspace sync and turn capture over the same shared
  * engine used by the Claude Code / Codex / Cursor plugins.
  */
-export const HydraDB = async () => {
+export const HydraDB = async ({ directory, worktree } = {}) => {
   const pending = new Map()
   let outputLimit = toolOutputLimit()
 
@@ -51,7 +66,9 @@ export const HydraDB = async () => {
       outputLimit = toolOutputLimit({ bytes: input.tool_output?.max_bytes, lines: input.tool_output?.max_lines })
       const skillPath = path.join(ROOT, ".opencode", "skills", "hydradb-query")
       const paths = input.skills?.paths ?? []
-      if (!paths.includes(skillPath)) input.skills = { ...input.skills, paths: [...paths, skillPath] }
+      if (!paths.includes(skillPath) && !await hasLocalQuerySkill(directory, worktree)) {
+        input.skills = { ...input.skills, paths: [...paths, skillPath] }
+      }
     },
 
     "shell.env": async (_input, output) => {
@@ -66,18 +83,25 @@ export const HydraDB = async () => {
           "Use before answering anything that may depend on prior conversations, decisions, or stored docs.",
         args: { query: tool.schema.string().describe("What to recall from HydraDB") },
         async execute({ query }) {
+          const limit = outputLimit
           const ctx = parseContext(
             await engine.run("user-prompt-submit", JSON.stringify({
               session_id: "tool",
               prompt: query,
               opencode_recall_tool: true,
-              opencode_tool_output: outputLimit,
+              opencode_tool_output: limit,
             }), {
               lane: turnLane("tool"),
               late: SKIP_RECALL,
             })
           )
-          return ctx || "No relevant HydraDB context found."
+          if (ctx && fitsOutput(ctx, limit)) return ctx
+          const notices = ctx.startsWith("<hydradb-status>")
+            ? ["Setup required.", "Setup.", "!"]
+            : ctx
+              ? ["Output omitted.", "Omitted.", "!"]
+              : ["No relevant HydraDB context found.", "No results.", "None.", "-"]
+          return notices.find((text) => fitsOutput(text, limit)) ?? ""
         },
       }),
     },
@@ -105,7 +129,8 @@ export const HydraDB = async () => {
 
     "chat.message": async (input, output) => {
       const sessionID = input?.sessionID ?? output?.message?.sessionID ?? ""
-      pending.delete(sessionID)
+      const turn = { context: "" }
+      if (sessionID) pending.set(sessionID, turn)
       assistantText.set(sessionID, "")
       const prompt = (output?.parts ?? [])
         .map((p) => p?.text ?? "")
@@ -118,12 +143,12 @@ export const HydraDB = async () => {
           late: SKIP_RECALL,
         })
       )
-      if (sessionID && ctx) pending.set(sessionID, ctx)
+      if (pending.get(sessionID) === turn) turn.context = ctx
     },
 
     "experimental.chat.system.transform": async (input, output) => {
       const sessionID = input?.sessionID
-      const context = pending.get(sessionID)
+      const context = pending.get(sessionID)?.context
       if (!context) return
       output.system.push(context)
     },

@@ -1,4 +1,4 @@
-import { chunkCutMarker, redactSecrets, truncateMarked, truncateText, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
+import { chunkCutMarker, normalizeText, redactSecrets, truncateMarked, truncateText, unwrapAppKnowledgeEnvelope } from "./sanitize.mjs";
 
 function safeString(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -86,9 +86,9 @@ function relationsForChunk(result, chunk) {
 // `Source:` / text block followed by its Graph Relations and Extra Context, each
 // closed by `---`. This adds the MEMORY/KNOWLEDGE label the plugin needs to keep
 // two result sets apart, plus redaction and truncation the reference omits.
-export function buildContextString(label, result) {
+export function buildContextString(label, result, query) {
   const lines = [];
-  const serverText = usesServerPrompt(result);
+  const serverText = usesServerPrompt(result, query);
 
   // Put warnings and table data ahead of prose so a long recall cannot hide
   // them. Bound each extension independently as well as the whole block.
@@ -188,8 +188,11 @@ function blockCutMarker(omitted, restPath) {
 
 const EMPTY_PROMPT = /^(?:# Instructions\n\nThis is the response markdown for the query: [^\n]*\n\n)?No results found for this query\.$/;
 
-export function usesServerPrompt(result) {
-  return Boolean(result?.llmPrompt) && (result.chunks?.length > 0 || !EMPTY_PROMPT.test(result.llmPrompt));
+export function usesServerPrompt(result, query) {
+  if (!result?.llmPrompt) return false;
+  if (result.chunks?.length) return true;
+  const emptyForQuery = `# Instructions\n\nThis is the response markdown for the query: ${normalizeText(query).trim()}\n\nNo results found for this query.`;
+  return !EMPTY_PROMPT.test(result.llmPrompt) && result.llmPrompt !== emptyForQuery;
 }
 
 const RESULT_START = /^### (?:\d+\. [^\n]*\n- \*\*Relevance:\*\* \d|R\d+\. [^\n]*\n- \*\*(?:Linked from|Collection|Type|Category|Id):)/gm;
@@ -212,8 +215,19 @@ export function splitServerPrompt(text, chunks) {
     (i === candidates.length - 1 || number < candidates[i + 1].number)
   );
   const boundaries = [{ index: 0, isResult: false }, ...results.map(({ index }) => ({ index, isResult: true }))];
+  const last = results.at(-1);
+  const original = last ? escapeContextTag(chunks[last.number - 1]?.fullText ?? "") : "";
+  const intro = last && /^###[^\n]*\n(?:- \*\*[^\n]*\n)+\n+\*\*Original content:\*\*[ \t]*\n/.exec(text.slice(last.index))?.[0];
+  const bodyStart = intro ? last.index + intro.length : -1;
+  const bodyEnd = original && bodyStart >= 0 && text.startsWith(original, bodyStart) ? bodyStart + original.length : Infinity;
+  let afterResult = false;
   for (const { index } of text.matchAll(SECTION_START)) {
-    if (!index || (results.length && index > results[0].index && index < results.at(-1).index)) continue;
+    if (!index || (!last && chunks?.length)) continue;
+    if (last && index > results[0].index) {
+      if (index < last.index) continue;
+      if (!afterResult && (index < bodyEnd || !/^\s*(?:---\s*)?$/.test(text.slice(bodyEnd, index)))) continue;
+      afterResult = true;
+    }
     boundaries.push({ index, isResult: false });
   }
   boundaries.sort((a, b) => a.index - b.index);
@@ -282,15 +296,15 @@ export function buildHydraContextBlock({ query, memory, knowledge, errors, maxCo
   const sections = [["MEMORY", memory], ["KNOWLEDGE", knowledge]]
     .filter(([, result]) => result)
     .map(([label, result]) => ({
-      text: escapeContextTag(buildContextString(label, result)),
-      chunks: usesServerPrompt(result) ? result.promptChunks ?? result.chunks : undefined
+      text: escapeContextTag(buildContextString(label, result, query)),
+      chunks: usesServerPrompt(result, query) ? result.promptChunks ?? result.chunks : undefined
     }))
     .filter(({ text }) => text);
   if (!sections.length && !(errors || []).length) {
     return "";
   }
 
-  const hasServerText = usesServerPrompt(memory) || usesServerPrompt(knowledge);
+  const hasServerText = usesServerPrompt(memory, query) || usesServerPrompt(knowledge, query);
   const characters = maxContextChars ?? (hasServerText || full ? Infinity : 7000);
   const budget = Math.min(characters, hostLimit?.bytes ?? Infinity);
   const fits = (text) => fitsOutput(text, { ...hostLimit, characters });
@@ -317,5 +331,6 @@ export function buildHydraContextBlock({ query, memory, knowledge, errors, maxCo
   const notice = `HydraDB ${sections.length ? "results omitted" : "recall unavailable"}${path ? `; ${readRest(path)}` : ""}.`;
   if (fits(frame(notice))) return frame(notice);
   if (fits(notice)) return notice;
-  return fits("HydraDB output omitted.") ? "HydraDB output omitted." : "";
+  const notices = sections.length ? ["Output omitted.", "Omitted.", "!"] : ["Recall failed.", "Failed.", "!"];
+  return notices.find(fits) ?? "";
 }

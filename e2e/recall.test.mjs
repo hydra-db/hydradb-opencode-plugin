@@ -274,3 +274,103 @@ test("invalid explicit maxContextChars reports a configuration error and remains
   assert.match(system, /omitted/);
   assert.ok(overflowPath(system));
 });
+
+test("styled credential labels and typed credential table values are redacted on every model path", async (t) => {
+  const original = notes(900);
+  const styled = [
+    "- **DB_PASSWORD:** loose-styled-credential · **Region:** west",
+    "- **Access token**: `several private words` and the rollout stays on schedule.",
+    "- __Service Cookie__: inline-cookie-sentinel",
+    "- **Authorization:** another-auth-sentinel",
+    '- **Password:** "escaped \\" quote-sentinel" and the alert is cleared.',
+    "- The copied pin is 815172. The separate ticket number is 8151729."
+  ].join("\n");
+  original.llm_prompt = original.llm_prompt.replace(FACTS, `${FACTS}\n${styled}\n`);
+  original.chunks[0].chunk_content += `\n${styled}`;
+  original.tabular_data = { records: [{ access_pin: 815172, region: "west" }] };
+  const { sb } = await sandbox(t, () => original);
+  const [system, tool] = await adapterRecall(sb, "recall our decision");
+  const plain = (await sb.run(["query", "recall our decision"])).stdout;
+  const json = await sb.run(["query", "--json", "recall our decision"]);
+  for (const text of [system, tool, plain, parseStdoutJson(json.stdout).additionalContext, json.stdout]) {
+    assert.doesNotMatch(text, /loose-styled-credential|several private words|inline-cookie-sentinel|another-auth-sentinel|quote-sentinel|\b815172\b/);
+    assert.match(text, /\*\*Region:\*\* west/);
+    assert.match(text, /the rollout stays on schedule/);
+    assert.match(text, /the alert is cleared/);
+    assert.match(text, /separate ticket number is 8151729/);
+  }
+});
+
+test("overlapping prompts cannot install stale recall after a newer empty turn", async (t) => {
+  const original = notes(900);
+  const { sb } = await sandbox(t, ({ query }) =>
+    query === "no matches" ? { chunks: [], llm_prompt: EMPTY } : original
+  );
+  const sessionId = "ses_overlapping";
+  const transform = { fire: "experimental.chat.system.transform", data: { sessionId } };
+  const { output } = await runAdapter(sb, [
+    { fire: "chat.message.overlap", data: { sessionId, prompts: ["old decision", ""] } },
+    transform,
+    { fire: "chat.message.overlap", data: { sessionId, prompts: ["old decision", "no matches"] } },
+    transform,
+    { fire: "chat.message", data: { sessionId, prompt: "new decision" } },
+    transform,
+    transform
+  ]);
+  assert.ok(output.steps.every((step) => !step.error));
+  assert.equal(output.steps[1].result.context, "");
+  assert.equal(output.steps[3].result.context, "");
+  assertBlock(output.steps[5].result.context, original);
+  assert.equal(output.steps[5].result.context, output.steps[6].result.context);
+});
+
+test("a project-local OpenCode query skill keeps precedence over the bundled skill", async (t) => {
+  const { sb } = await sandbox(t, () => notes(900));
+  const run = () => runAdapter(sb, [{ fire: "config" }]);
+  const bundled = (await run()).output.steps[0].result.skills.paths;
+  assert.equal(bundled.length, 1);
+  assert.ok(bundled[0].endsWith(`${path.sep}hydradb-query`));
+  await sb.writeFile(".opencode/skills/hydradb-query/SKILL.md", "---\nname: hydradb-query\ndescription: Project query skill\n---\n");
+  assert.equal((await run()).output.steps[0].result.skills, undefined);
+});
+
+test("blank context cap overrides do not replace a file setting", async (t) => {
+  const { sb } = await sandbox(t, () => notes(1700), { HYDRADB_MAX_CONTEXT_CHARS: "  " });
+  await sb.writeFile(".hydradb-plugin.json", JSON.stringify({ maxContextChars: 4100 }));
+  const doctor = parseStdoutJson((await sb.run(["doctor", "--json"])).stdout);
+  assert.equal(doctor.resolvedConfig.maxContextChars, 4100);
+  assert.ok(!doctor.errors.some((error) => error.includes("maxContextChars")));
+  const [system] = await adapterRecall(sb, "recall our decision");
+  assert.ok(system.length <= 4100);
+  assert.match(system, /omitted/);
+});
+
+test("only the exact multiline query echo with an empty marker is suppressed", async (t) => {
+  const prompt = "Find the failover plan.\nCheck the incident review.";
+  const fact = "## Related facts\n\nFacts from the knowledge graph that connect entities in the results.\n\n- Failover is approved.";
+  let hasFact = false;
+  const { sb } = await sandbox(t, ({ query }) => ({
+    chunks: [],
+    llm_prompt: `# Instructions\n\nThis is the response markdown for the query: ${query}\n\n${hasFact ? `${fact}\n\n` : ""}No results found for this query.`
+  }));
+  const [system, tool] = await adapterRecall(sb, prompt);
+  assert.equal(system, "");
+  assert.equal(tool, "No relevant HydraDB context found.");
+  assert.equal(parseStdoutJson((await sb.run(["query", "--json", prompt])).stdout).additionalContext, undefined);
+  hasFact = true;
+  const [systemWithFact, toolWithFact] = await adapterRecall(sb, prompt);
+  for (const text of [systemWithFact, toolWithFact]) assert.ok(text.includes(fact));
+});
+
+test("tiny native caps distinguish omission from no results without overflowing", async (t) => {
+  const { sb } = await sandbox(t, ({ query }) => query === "no matches" ? { chunks: [], llm_prompt: EMPTY } : notes(900));
+  for (const [bytes, omitted, none] of [[16, "Output omitted.", "No results."], [1, "!", "-"]]) {
+    const [, tool] = await adapterRecall(sb, "recall our decision", { max_bytes: bytes, max_lines: 1 });
+    const [, emptyTool] = await adapterRecall(sb, "no matches", { max_bytes: bytes, max_lines: 1 });
+    assert.equal(tool, omitted);
+    assert.equal(emptyTool, none);
+    const env = { HYDRADB_OPENCODE_TOOL_BYTES: String(bytes), HYDRADB_OPENCODE_TOOL_LINES: "1" };
+    assert.equal((await sb.run(["query", "recall our decision"], { env })).stdout, omitted);
+    assert.equal((await sb.run(["query", "no matches"], { env })).stdout, none);
+  }
+});

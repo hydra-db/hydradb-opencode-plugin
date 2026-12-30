@@ -140,13 +140,42 @@ function isCredentialKey(key) {
   const tail = parts.slice(-3).join("_");
   const pair = parts.slice(-2).join("_");
   return compactCredentialAliases.has(parts.at(-1)) ||
-    ["password", "passwd", "pwd", "secret", "token", "cookie", "authorization", "apikey", "privatekey", "credential", "credentials"].includes(parts.at(-1)) ||
+    ["password", "passwd", "pwd", "passcode", "pin", "secret", "token", "cookie", "authorization", "apikey", "privatekey", "credential", "credentials"].includes(parts.at(-1)) ||
     ["api_key", "access_key", "private_key", "secret_key"].includes(pair) || tail === "secret_access_key";
+}
+
+const MARKDOWN_LABEL = /(\*\*|__|`)([^\n]{1,128}?)\1([ \t]*[:=])?[ \t]*/g;
+
+function redactMarkdownCredentials(text) {
+  return text.split("\n").map((line) => {
+    const labels = [...line.matchAll(MARKDOWN_LABEL)].filter(([, , label, separator]) => separator || /[:=]$/.test(label.trim()));
+    let safe = "";
+    let offset = 0;
+    for (const [i, field] of labels.entries()) {
+      const [match, marker, label, separator] = field;
+      const name = label.replace(/[:=][ \t]*$/, "").trim();
+      if (!isCredentialKey(name)) continue;
+      const start = field.index + match.length;
+      const value = line.slice(start, labels[i + 1]?.index);
+      const boundary = value.search(/[ \t]+[·|](?=[ \t]|$)/);
+      const quoted = /^(?:`[^`]*`|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')(?=[\s,;]|$)/.exec(value);
+      const literal = quoted?.[0] ?? (boundary < 0 ? value : value.slice(0, boundary)).trimEnd();
+      if (!literal) continue;
+      safe += `${line.slice(offset, field.index)}${marker}${name}${marker}${separator ?? label.trim().at(-1)} [REDACTED:secret-value]`;
+      offset = start + literal.length;
+    }
+    return safe + line.slice(offset);
+  }).join("\n");
+}
+
+function redactRecallText(text) {
+  const withoutKeys = redactPartialPrivateKey(redactPrivateKeyBlocks(normalizeText(text), () => false));
+  return redactSecrets(redactMarkdownCredentials(withoutKeys));
 }
 
 // Preserve structured response extensions without bypassing secret redaction.
 function redactStructured(value) {
-  if (typeof value === "string") return redactPartialPrivateKey(redactSecrets(value));
+  if (typeof value === "string") return redactRecallText(value);
   if (Array.isArray(value)) return value.map(redactStructured);
   if (value && typeof value === "object") return Object.fromEntries(
     Object.entries(value).map(([key, entry]) => [
@@ -362,8 +391,7 @@ function extractDetailedQueryPaths(response) {
 // out; `textLength` is the stored text's length, so a later, smaller cut can count from it.
 const CHUNK_TEXT_CHARS = 1200;
 
-function normalizeChunk(chunk, secrets) {
-  const stored = redactPromptTables(redactPartialPrivateKey(redactSecrets(extractChunkText(chunk))), secrets).trim();
+function normalizeChunk(chunk, stored) {
   const sourceId = redactSecrets(chunk?.source_id || chunk?.id || "");
   return {
     title: trimText(redactSecrets(extractChunkTitle(chunk)), 120),
@@ -404,7 +432,7 @@ const cellText = (cell) => cell.replace(/\\([\\|_*`])/g, "$1").trim();
 
 function tableSecrets(records) {
   const cells = (value) => {
-    if (typeof value === "string") return value ? [value] : [];
+    if (["string", "number", "boolean"].includes(typeof value)) return value === "" ? [] : [String(value)];
     return value && typeof value === "object" ? Object.values(value).flatMap(cells) : [];
   };
   const collect = (value) => value && typeof value === "object"
@@ -451,9 +479,7 @@ function normalizeLlmPrompt(response, chunks, secrets) {
   };
   const boundaries = starts(text);
   const complete = redactPrivateKeyBlocks(text, (start, end) => boundaries.some((offset) => start < offset && offset < end));
-  const redacted = starts(complete).map((start, i, offsets) =>
-    redactPartialPrivateKey(redactSecrets(complete.slice(start, offsets[i + 1])))
-  ).join("");
+  const redacted = starts(complete).map((start, i, offsets) => redactRecallText(complete.slice(start, offsets[i + 1]))).join("");
   return redactPromptTables(redacted, secrets).trim();
 }
 
@@ -465,8 +491,12 @@ function normalizeLlmPrompt(response, chunks, secrets) {
 export function normalizeRetrievalResponse(response) {
   const rawChunks = response?.chunks || response?.results || response?.context || [];
   const secrets = tableSecrets(response?.tabular_data?.records);
-  const normalized = Array.isArray(rawChunks) ? rawChunks.map((chunk) => normalizeChunk(chunk, secrets)) : [];
-  const chunks = normalized.filter((chunk) => chunk.text);
+  const normalized = Array.isArray(rawChunks) ? rawChunks.map((raw) => {
+    const fullText = redactPromptTables(redactRecallText(extractChunkText(raw)), secrets).trim();
+    return { chunk: normalizeChunk(raw, fullText), fullText };
+  }) : [];
+  const chunks = normalized.map(({ chunk }) => chunk).filter((chunk) => chunk.text);
+  const promptChunks = normalized.map(({ chunk: { sourceId, chunkUuid }, fullText }) => ({ sourceId, chunkUuid, fullText }));
 
   const graphContext = {
     queryPathsDetailed: extractDetailedQueryPaths(response),
@@ -479,12 +509,12 @@ export function normalizeRetrievalResponse(response) {
     chunkIdToGroupIds: sanitizeChunkIdToGroupIds(response?.graph_context?.chunk_id_to_group_ids)
   };
 
-  const llmPrompt = normalizeLlmPrompt(response, normalized, secrets);
+  const llmPrompt = normalizeLlmPrompt(response, promptChunks, secrets);
   return {
     chunks,
     ...(llmPrompt ? {
       llmPrompt,
-      promptChunks: normalized.map(({ sourceId, chunkUuid }) => ({ sourceId, chunkUuid }))
+      promptChunks
     } : {}),
     ...(response?.tabular_data != null ? { tabularData: redactStructured(response.tabular_data) } : {}),
     ...(response?.temporal_facts != null ? { temporalFacts: redactStructured(response.temporal_facts) } : {}),

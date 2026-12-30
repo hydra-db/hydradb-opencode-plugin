@@ -1038,11 +1038,10 @@ function structuredRecall({ llmPrompt, promptChunks, ...result }) {
 }
 
 function queryOutputLimit() {
-  const options = toolOutputLimit({
+  return toolOutputLimit({
     bytes: Number(process.env.HYDRADB_OPENCODE_TOOL_BYTES),
     lines: Number(process.env.HYDRADB_OPENCODE_TOOL_LINES)
   });
-  return { bytes: Math.max(0, options.bytes - 1), lines: Math.max(0, options.lines - 1) };
 }
 
 async function handleRecall(args, commandName = "recall") {
@@ -1080,13 +1079,13 @@ async function handleRecall(args, commandName = "recall") {
   const hostLimit = queryOutputLimit();
   const legacy = renderRecallText(payload);
   const modelBlock = [payload.memory, payload.knowledge].some((result) =>
-    usesServerPrompt(result) || (result.warnings != null && (!Array.isArray(result.warnings) || result.warnings.length)) ||
+    usesServerPrompt(result, query) || (result.warnings != null && (!Array.isArray(result.warnings) || result.warnings.length)) ||
     result.tabularData != null || result.temporalFacts != null
   );
-  const text = modelBlock || !fitsOutput(legacy, hostLimit)
+  const text = (modelBlock || !fitsOutput(legacy, hostLimit)
     ? await recallBlock(payload, { hostLimit, dataDir: path.join(runtime.configResult.projectRoot, ".hydradb-plugin-data") })
-    : legacy;
-  if (text) process.stdout.write(`${text}\n`);
+    : legacy) || ["No results.", "None.", "-"].find((notice) => fitsOutput(notice, hostLimit));
+  if (text) process.stdout.write(fitsOutput(`${text}\n`, hostLimit) ? `${text}\n` : text);
 }
 
 async function handleSyncWorkspace(args) {
